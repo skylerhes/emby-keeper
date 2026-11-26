@@ -32,7 +32,8 @@ except Exception:  # pragma: no cover - missing backend deps
 
 
 def _now(hour=12, minute=0):
-    return datetime(2026, 11, 6, hour, minute, 0, tzinfo=timezone.utc)
+    # 用今天的日期（保留时/分参数），避免写死日期导致记录超过保留期被删。
+    return datetime.now(timezone.utc).replace(hour=hour, minute=minute, second=0, microsecond=0)
 
 
 def _mongo_cache(collection):

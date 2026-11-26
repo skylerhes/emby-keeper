@@ -25,7 +25,8 @@ import embykeeper.runinfo as runinfo
 
 
 def _now():
-    return datetime(2026, 11, 6, 12, 0, 0, tzinfo=timezone.utc)
+    # 用今天的日期，避免写死日期导致记录超过保留期被删。
+    return datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
 
 
 def _run_json(run_id, description, parent_ids=None, log_message=None):
