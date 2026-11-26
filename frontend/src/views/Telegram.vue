@@ -37,6 +37,7 @@ type TelegramAccountItem = {
   registrar_config_override?: boolean
   last_checkin_status?: 'success' | 'partial_failed' | 'failed' | null
   last_checkin_time?: string | null
+  next_checkin_time?: string | null
 }
 
 type TelegramForm = {
@@ -309,6 +310,12 @@ const startManualCheckin = async () => {
   }
 }
 
+const formatDateTime = (value?: string | null) => {
+  if (!value) return '-'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN')
+}
+
 const accountDetailItems = computed(() => {
   if (!currentAccount.value) {
     return []
@@ -329,6 +336,12 @@ const accountDetailItems = computed(() => {
           : currentAccount.value.last_checkin_status === 'failed'
             ? '全部失败'
             : '-',
+    },
+    {
+      label: '下次签到',
+      value: currentAccount.value.next_checkin_time
+        ? formatDateTime(currentAccount.value.next_checkin_time)
+        : '未安排',
     },
     { label: '单独站点设置', value: currentAccount.value.site_override ? '已设置' : '未设置' },
     { label: '单独签到设置', value: currentAccount.value.checkiner_config_override ? '已设置' : '未设置' },
@@ -867,6 +880,10 @@ onBeforeUnmount(() => {
           >
             {{ account.last_checkin_status === 'success' ? '签到成功' : account.last_checkin_status === 'partial_failed' ? '部分失败' : '全部失败' }}
           </UiBadge>
+        </div>
+
+        <div class="mt-3 text-xs text-slate-500">
+          下次签到：{{ account.next_checkin_time ? formatDateTime(account.next_checkin_time) : '未安排' }}
         </div>
 
         <div class="mt-5 flex flex-wrap gap-2">

@@ -1,9 +1,11 @@
 import asyncio
+import json
 import tempfile
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from dateutil import parser
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationError
 
@@ -84,7 +86,9 @@ def _account_from_payload(
 
 
 def _serialize_account(
-    account: TelegramAccount, contexts: Optional[List[RunContext]] = None
+    account: TelegramAccount,
+    contexts: Optional[List[RunContext]] = None,
+    next_checkin_times: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     last_checkin_status, last_checkin_time = _get_last_checkin_status(account.phone, contexts)
     return {
@@ -104,6 +108,7 @@ def _serialize_account(
         "registrar_config_override": bool(account.registrar_config),
         "last_checkin_status": last_checkin_status,
         "last_checkin_time": last_checkin_time,
+        "next_checkin_time": _get_next_checkin_time(account.phone, next_checkin_times),
     }
 
 
@@ -138,6 +143,73 @@ def _get_last_checkin_status(
     return latest_status, (
         latest_time.isoformat() if latest_time and latest_time != _sort_datetime(None) else None
     )
+
+
+def _parse_scheduler_next_time(value: Any) -> Optional[str]:
+    """从调度器缓存值里取出未来的下次签到时间 (ISO 字符串), 否则 None。
+
+    缓存值是 {"config_hash": ..., "next_time": <ISO>, "description": ...},
+    也可能是 JSON 字符串 (不同缓存后端)。只返回未来的时间, 过期时间
+    不等同于下次签到 (与 Scheduler._get_next_time 的复用逻辑一致)。
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except Exception:
+            return None
+    next_time = value.get("next_time") if isinstance(value, dict) else None
+    if not next_time:
+        return None
+    try:
+        parsed = parser.parse(str(next_time))
+    except Exception:
+        return None
+    # 缓存里存的是 naive 本地时间, 与 Scheduler._get_next_time 一致
+    # 用 naive now 比较; 带时区的时间先去掉时区再比较。
+    if parsed.tzinfo is not None:
+        parsed = parsed.replace(tzinfo=None)
+    return str(next_time) if parsed > datetime.now() else None
+
+
+def _get_next_checkin_times() -> Dict[str, str]:
+    """一次取回全部账号的下次签到时间 {phone: next_time ISO 字符串}。
+
+    读调度器缓存键 scheduler.checkiner.{phone}; 缓存不可用时返回 {}。
+    """
+    try:
+        records = cache.find_by_prefix_values("scheduler.checkiner.")
+    except Exception:
+        return {}
+    result: Dict[str, str] = {}
+    for key, value in (records or {}).items():
+        if key.endswith(".next_time"):
+            # 文件缓存会把 dict 值展平成叶子键:
+            # scheduler.checkiner.{phone}.next_time -> ISO 字符串。
+            phone = key[len("scheduler.checkiner."):-len(".next_time")]
+            next_time = _parse_scheduler_next_time({"next_time": value})
+        elif isinstance(value, dict):
+            # MongoDB: 键是 scheduler.checkiner.{phone}, 值是整个 dict。
+            phone = key[len("scheduler.checkiner."):] if key.startswith("scheduler.checkiner.") else ""
+            next_time = _parse_scheduler_next_time(value)
+        else:
+            continue
+        if phone and next_time:
+            result[phone] = next_time
+    return result
+
+
+def _get_next_checkin_time(phone: str, next_checkin_times: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """账号的下次签到时间 (ISO 字符串), 没有排程或已过期返回 None。
+
+    列表接口会一次取回全部账号的时间传进来; 单账号接口没有批量取回时,
+    直接读该账号的调度器缓存键。缓存不可用时返回 None, 不让账号接口报错。
+    """
+    if next_checkin_times is not None:
+        return next_checkin_times.get(phone)
+    try:
+        return _parse_scheduler_next_time(cache.get(f"scheduler.checkiner.{phone}"))
+    except Exception:
+        return None
 
 
 def _infer_checkin_outcome(ctx: RunContext) -> Optional[str]:
@@ -207,8 +279,10 @@ async def list_telegram_accounts(_: bool = Depends(require_auth)):
         # 运行记录只读一次传给各账号: 每个账号各读一次的话, 缓存出问题时
         # 延迟会按账号数叠加 (之前每个账号都要等一次 MongoDB 超时)。
         contexts = RunContext.list_all()
+        # 下次签到时间也只读一次: 调度器缓存键 scheduler.checkiner.{phone}。
+        next_checkin_times = _get_next_checkin_times()
         for a in accounts:
-            status = _serialize_account(a, contexts)
+            status = _serialize_account(a, contexts, next_checkin_times)
             items.append(status)
             if status["enabled"]:
                 summary["enabled"] += 1

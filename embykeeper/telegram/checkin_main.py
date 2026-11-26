@@ -235,11 +235,11 @@ class CheckinerManager:
         def on_next_time(t: datetime):
             phone_masked = TelegramAccount.get_phone_masked(phone)
             logger.info(f"下一次 \"{phone_masked}\" 账号的签到将在 {t.strftime('%m-%d %H:%M %p')} 进行.")
-            date_ctx = RunContext.get_or_create(f"checkiner.date.{t.strftime('%Y%m%d')}")
-            account_ctx = RunContext.get_or_create(f"checkiner.account.{phone}")
+            # 批量上下文不挂 parent_ids, 保持顶层: 任务记录页只列顶层
+            # (list_top_level_runs 过滤掉有 parent_ids 的), 挂了父级就
+            # 永远看不到; 手动签到和 run_all 的批量也都是顶层, 这里对齐。
             return RunContext.prepare(
                 description=f"{phone} 账号签到",
-                parent_ids=[account_ctx.id, date_ctx.id],
             )
 
         def func(ctx: RunContext):
@@ -662,6 +662,12 @@ class CheckinerManager:
 
         if not await Link(client).auth("checkiner", log_func=log.error):
             return
+
+        # 批量真正开始跑时才标记开始: 之前调度器这条路从不调 ctx.start(),
+        # start_time 一直是空, 结束时 duration 也算不出来; 手动/触发那条路
+        # 是调用方先 start 的, 这里用 start_time 判空避免重复重置。
+        if ctx.start_time is None:
+            ctx.start()
 
         state.sem = asyncio.Semaphore(config_to_use.concurrency)
         state.batch_results.clear()
