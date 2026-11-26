@@ -20,14 +20,14 @@ if TYPE_CHECKING:
 
 _running_runs: Dict[str, RunContext] = {}
 
-# 运行记录只保留最近 7 天: cache 里的 runinfo 从未清理, 已积到上万条
+# 运行记录只保留最近 14 天: cache 里的 runinfo 从未清理, 已积到上万条
 # (2026-11-06 实测 11317 条), 一次取回全部要 1.86 秒, 数据转圈久。
-# list_all 在取回后把 7 天前的旧记录批量删掉, 以后不再越积越多。
-_RUNINFO_RETENTION_DAYS = 7
+# list_all 在取回后把 14 天前的旧记录批量删掉, 以后不再越积越多。
+_RUNINFO_RETENTION_DAYS = 14
 
 
 def _is_stale_run(ctx: "RunContext") -> bool:
-    """运行记录是否早于保留期 (7 天前), 是则应删掉。
+    """运行记录是否早于保留期 (14 天前), 是则应删掉。
 
     没有 start_time 的记录无法判断新旧, 为安全起见保留。
     """

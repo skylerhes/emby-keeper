@@ -1,4 +1,4 @@
-"""Tests for the run-info retention policy (7 days).
+"""Tests for the run-info retention policy (14 days).
 
 回归 2026-11-06: 容器里实测 cache 集合 11517 条, 其中 runinfo 11317 条
 (从未清理过), 一次取回全部要 1.86 秒, 数据转圈久; ping MongoDB 本身
@@ -6,7 +6,7 @@
 value 还是整份 RunContext JSON (含日志)。run_id 是随机 6 字符, 不是
 时间有序的, 所以不能按 _id 排序取最新; start_time 存在 value 的 JSON
 字符串里, MongoDB 里没有可查的时间字段。
-修复: 运行记录只保留最近 7 天。list_all 取回后把 7 天前的旧记录批量
+修复: 运行记录只保留最近 14 天。list_all 取回后把 14 天前的旧记录批量
 删掉 (以后不再越积越多); 另提供一次性清理脚本
 embykeeper.prune_runinfo_cache, 先把存量旧记录清掉。
 """
@@ -49,11 +49,11 @@ def _run_json(run_id, description="desc", start_time=None):
 @unittest.skipUnless(_BACKEND_AVAILABLE, "backend dependencies not installed")
 class TestListAllRetention(unittest.TestCase):
     def test_old_records_deleted_recent_kept(self):
-        """list_all 取回时, 7 天前的旧记录被删掉、最近的保留, 返回值正确。"""
+        """list_all 取回时, 14 天前的旧记录被删掉、最近的保留, 返回值正确。"""
         now = _now()
         records = {
             "runinfo.RECENT": _run_json("RECENT", "recent", now - timedelta(days=1)),
-            "runinfo.OLD001": _run_json("OLD001", "old", now - timedelta(days=8)),
+            "runinfo.OLD001": _run_json("OLD001", "old", now - timedelta(days=15)),
             "runinfo.OLD002": _run_json("OLD002", "old", now - timedelta(days=30)),
             "runinfo.NOSTAR": _run_json("NOSTAR", "no start time"),
             "runinfo.children.PARENT": '["RECENT"]',
@@ -88,7 +88,7 @@ class TestListAllRetention(unittest.TestCase):
         records = {
             "runinfo.RECENT": _run_json("RECENT", "recent", now - timedelta(days=1)),
             "runinfo.BADJSN": "not valid json {",
-            "runinfo.OLD001": _run_json("OLD001", "old", now - timedelta(days=8)),
+            "runinfo.OLD001": _run_json("OLD001", "old", now - timedelta(days=15)),
         }
         mock_cache = MagicMock()
         mock_cache.find_by_prefix_values.return_value = records
@@ -132,7 +132,7 @@ class TestListAllRetention(unittest.TestCase):
         now = _now()
         records = {
             "runinfo.RECENT": _run_json("RECENT", "recent", now - timedelta(days=1)),
-            "runinfo.OLD001": _run_json("OLD001", "old", now - timedelta(days=8)),
+            "runinfo.OLD001": _run_json("OLD001", "old", now - timedelta(days=15)),
         }
         mock_cache = MagicMock()
         mock_cache.find_by_prefix_values.return_value = records
@@ -167,19 +167,20 @@ class TestPruneScriptFiltering(unittest.TestCase):
     def test_is_stale(self):
         """按 start_time 判断新旧: 早于 cutoff 为过期, 没有 start_time 的保留。"""
         now = _now()
-        cutoff = now - timedelta(days=7)
-        self.assertTrue(_is_stale(now - timedelta(days=8), cutoff))
+        cutoff = now - timedelta(days=14)
+        self.assertTrue(_is_stale(now - timedelta(days=15), cutoff))
         self.assertTrue(_is_stale(now - timedelta(days=30), cutoff))
+        self.assertFalse(_is_stale(now - timedelta(days=13), cutoff))
         self.assertFalse(_is_stale(now - timedelta(days=1), cutoff))
         self.assertFalse(_is_stale(now, cutoff))
         self.assertFalse(_is_stale(None, cutoff))
 
     def test_prune_old_runs_deletes_only_stale(self):
-        """清理脚本只删 7 天前的 runinfo 记录及其父子关系键, 不动其它键。"""
+        """清理脚本只删 14 天前的 runinfo 记录及其父子关系键, 不动其它键。"""
         now = _now()
         docs = [
             {"_id": "runinfo.RECENT", "value": _run_json("RECENT", "x", now - timedelta(days=1))},
-            {"_id": "runinfo.OLD001", "value": _run_json("OLD001", "x", now - timedelta(days=8))},
+            {"_id": "runinfo.OLD001", "value": _run_json("OLD001", "x", now - timedelta(days=15))},
             {"_id": "runinfo.OLD002", "value": _run_json("OLD002", "x", now - timedelta(days=30))},
             {"_id": "runinfo.NOSTAR", "value": _run_json("NOSTAR", "x")},
             {"_id": "runinfo.BADJSN", "value": "not json {"},
@@ -190,7 +191,7 @@ class TestPruneScriptFiltering(unittest.TestCase):
         ]
         collection = MagicMock()
         collection.find.return_value = docs
-        deleted, kept = prune_old_runs(collection, retention_days=7)
+        deleted, kept = prune_old_runs(collection, retention_days=14)
 
         self.assertEqual(deleted, 3)  # 2 条旧记录 + 1 个父子关系键
         self.assertEqual(kept, 3)  # RECENT + NOSTAR + BADJSN (坏 JSON 不删, 计为保留)
@@ -209,7 +210,7 @@ class TestPruneScriptFiltering(unittest.TestCase):
         ]
         collection = MagicMock()
         collection.find.return_value = docs
-        deleted, kept = prune_old_runs(collection, retention_days=7)
+        deleted, kept = prune_old_runs(collection, retention_days=14)
 
         self.assertEqual((deleted, kept), (0, 1))
         collection.delete_many.assert_not_called()

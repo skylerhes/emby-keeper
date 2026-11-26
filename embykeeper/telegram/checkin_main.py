@@ -8,6 +8,7 @@ from typing import Callable, Dict, List, Optional, Tuple, Type
 
 from loguru import logger
 
+from embykeeper.cache import cache
 from embykeeper.schedule import Scheduler
 from embykeeper.schema import TelegramAccount
 from embykeeper.config import config
@@ -48,6 +49,16 @@ class _AccountState:
     instant: bool = False
     sem: Optional[asyncio.Semaphore] = None
     batch_results: Dict[str, Tuple[BaseBotCheckin, RunContext]] = field(default_factory=dict)
+
+
+def _last_batch_date_key(phone: str) -> str:
+    """缓存键: 记录某账号最近一次完成定时批量签到的日期 (YYYY-MM-DD)。
+
+    定时批量一天只跑一次: _start_account_task 在 instant=False 时先查
+    这个键, 若已是今天则跳过; _run_account 在定时批量跑完后写下今天。
+    手动/立即触发 (instant=True) 不读也不写这个键。
+    """
+    return f"checkiner.account.{phone}.last_batch_date"
 
 
 class CheckinerManager:
@@ -216,7 +227,14 @@ class CheckinerManager:
             state = self._accounts.get(phone)
             if not state:
                 return None
-            return self._start_account_task(state, ctx, instant=False)
+            task = self._start_account_task(state, ctx, instant=False)
+            if task is None:
+                # 今天已完成过批量签到 (去重跳过): 收尾本次的 RunContext,
+                # 并返回一个立即完成的 awaitable, 避免调度器 await shield(None) 报错。
+                if ctx is not None and not ctx.end_time:
+                    ctx.finish(RunStatus.NONEED, "今日已完成过批量签到, 跳过")
+                return asyncio.sleep(0)
+            return task
 
         return Scheduler.from_str(
             func=func,
@@ -521,6 +539,15 @@ class CheckinerManager:
             state.reconcile_event.set()
             return state.task
 
+        if not instant:
+            # 定时任务: 同一账号一天只跑一次批量签到, 避免调度器被重复触发时一天跑多遍。
+            # 手动/立即触发 (instant=True) 不受此限制, 也不写标记。
+            today = datetime.now().strftime("%Y-%m-%d")
+            if cache.get(_last_batch_date_key(state.account.phone)) == today:
+                phone_masked = TelegramAccount.get_phone_masked(state.account.phone)
+                logger.info(f"\"{phone_masked}\" 账号今天已完成过一次批量签到, 跳过本次定时签到.")
+                return None
+
         state.instant = instant
         state.force_batch_refresh = True
         state.batch_results.clear()
@@ -639,6 +666,17 @@ class CheckinerManager:
 
         finish_status, finish_info = self._log_batch_summary(state.batch_results, log)
         state.batch_results.clear()
+        if finish_status is not None and not state.instant:
+            # 定时批量跑完了 (无论成功还是部分失败), 记下今天的日期,
+            # 避免调度器被重复触发时同一天再跑一遍。手动触发不写标记,
+            # 以免手动签到挡住当天的定时签到。
+            try:
+                cache.set(
+                    _last_batch_date_key(state.account.phone),
+                    datetime.now().strftime("%Y-%m-%d"),
+                )
+            except Exception as e:
+                log.warning(f"记录批量签到日期失败: {e}")
         if finish_status is not None and not ctx.end_time:
             ctx.finish(finish_status, finish_info)
 

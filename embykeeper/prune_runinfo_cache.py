@@ -2,14 +2,14 @@
 
 cache 里的 runinfo 从未清理, 已积到上万条 (2026-11-06 实测 11317 条),
 一次取回全部要 1.86 秒, 面板数据转圈久。RunContext.list_all 现在每次
-取回时自动删掉 7 天前的旧记录, 但存量旧记录要先用这个脚本清一次。
+取回时自动删掉 14 天前的旧记录, 但存量旧记录要先用这个脚本清一次。
 
 用法 (在容器里):
     docker exec embykeeper python -m embykeeper.prune_runinfo_cache
 
 只依赖 pymongo 和标准库, 不读面板配置、不启动任何服务, 直接连
 EK_MONGODB 指定的 MongoDB。保留期与
-embykeeper.runinfo._RUNINFO_RETENTION_DAYS 保持一致 (7 天)。
+embykeeper.runinfo._RUNINFO_RETENTION_DAYS 保持一致 (14 天)。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
 # 与 embykeeper.runinfo._RUNINFO_RETENTION_DAYS 保持一致。
-RETENTION_DAYS = 7
+RETENTION_DAYS = 14
 
 
 def _parse_start_time(run_json: str) -> Optional[datetime]:
