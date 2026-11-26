@@ -667,8 +667,35 @@ async def get_notifier_settings():
         raise HTTPException(status_code=500, detail=f"加载通知设置失败: {e}")
 
 
+def _validate_notifier_apprise_uri(method: str, uri: str) -> None:
+    """Apprise 地址是 Telegram Bot 地址时，必须写收件人，否则通知发不出去。
+
+    只校验 tgram:// 地址：Apprise 解析后目标列表为空时，发送会直接失败
+    （“There were not Telegram chat_ids to notify.”），而面板上只显示
+    “已启用”，用户收不到任何通知。其它 Apprise 地址不做此校验。
+    """
+    if method != "apprise" or not uri:
+        return
+    if not uri.lower().startswith("tgram://"):
+        return
+    import apprise
+
+    apobj = apprise.Apprise()
+    if not apobj.add(uri) or not apobj.services:
+        raise HTTPException(status_code=400, detail="Apprise 地址无效，无法解析，请检查地址格式。")
+    targets = []
+    for service in apobj.services:
+        targets.extend(getattr(service, "targets", []) or [])
+    if not targets:
+        raise HTTPException(
+            status_code=400,
+            detail="Apprise 地址是 Telegram Bot 地址，但没有写收件人，通知发不出去。请在地址后面加上 ?to=你的 Telegram 数字 ID，例如 tgram://<token>?to=123456789（先给这个 Bot 发一条消息，再用 @userinfobot 查你的数字 ID）。",
+        )
+
+
 @router.post("/settings/notifier")
 async def save_notifier_settings(payload: NotifierSettingsPayload):
+    _validate_notifier_apprise_uri(payload.notifier_method, payload.notifier_apprise_uri)
     try:
         return _save_partial_settings(_build_notifier_update(payload))
     except ValidationError as e:
