@@ -119,11 +119,23 @@ class SubsonicManager:
         self._scheduler_tasks: Dict[str, asyncio.Task] = {}
         self._keepalive = asyncio.Event()
 
-        config.on_list_change("subsonic.account", self._handle_account_change)
-        config.on_change("subsonic.enabled", self._handle_config_change)
-        config.on_change("subsonic.time_range", self._handle_schedule_change)
-        config.on_change("subsonic.interval_days", self._handle_schedule_change)
-        config.on_change("subsonic.concurrency", self._handle_runtime_config_change)
+        # Keep the handles: a manager created only for one immediate trigger
+        # must be closed once its work is done (see close()), otherwise its
+        # callbacks stay registered and it reconciles on every config change
+        # alongside the long-lived manager created at backend startup.
+        self._callback_handles = [
+            config.on_list_change("subsonic.account", self._handle_account_change),
+            config.on_change("subsonic.enabled", self._handle_config_change),
+            config.on_change("subsonic.time_range", self._handle_schedule_change),
+            config.on_change("subsonic.interval_days", self._handle_schedule_change),
+            config.on_change("subsonic.concurrency", self._handle_runtime_config_change),
+        ]
+
+    def close(self):
+        """Unregister this manager's config callbacks. Idempotent."""
+        for handle in getattr(self, "_callback_handles", []):
+            handle.unregister()
+        self._callback_handles = []
 
     def _module_enabled(self):
         return bool(config.subsonic.enabled) if config.subsonic else True

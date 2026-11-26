@@ -74,9 +74,28 @@ class CheckinerManager:
         self._reconcile_task: Optional[asyncio.Task] = None
         self._reconcile_dirty = False
 
-        config.on_list_change("telegram.account", self._handle_account_change)
-        config.on_change("checkiner", self._handle_config_change)
-        config.on_change("site.checkiner", self._handle_config_change)
+        # Keep the handles: on_change/on_list_change return CallbackHandle,
+        # and a manager that is never closed keeps its callbacks registered
+        # forever (see close()). The long-lived manager created at backend
+        # startup intentionally stays registered for the process lifetime.
+        self._callback_handles = [
+            config.on_list_change("telegram.account", self._handle_account_change),
+            config.on_change("checkiner", self._handle_config_change),
+            config.on_change("site.checkiner", self._handle_config_change),
+        ]
+
+    def close(self):
+        """Unregister this manager's config callbacks.
+
+        Each CheckinerManager registers callbacks in __init__; a manager
+        created only for one immediate/manual trigger must be closed once
+        its work is done, otherwise every config change wakes it again and
+        it reconciles (and logs "下一次" / "收敛") alongside the long-lived
+        manager created at backend startup. Idempotent.
+        """
+        for handle in getattr(self, "_callback_handles", []):
+            handle.unregister()
+        self._callback_handles = []
 
     def _module_enabled(self):
         return bool(config.checkiner.enabled) if config.checkiner else True

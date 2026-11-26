@@ -674,12 +674,19 @@ class CallbackHandle:
         self._callback_list = callback_list
         self._callback = callback
 
+    def unregister(self):
+        """Remove the callback from the registry it was registered in.
+
+        Safe to call more than once; a second call is a no-op.
+        """
+        if self._callback in self._callback_list:
+            self._callback_list.remove(self._callback)
+
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if self._callback in self._callback_list:
-            self._callback_list.remove(self._callback)
+        self.unregister()
 
 
 config: Union[Config, ConfigManager] = ConfigManager()

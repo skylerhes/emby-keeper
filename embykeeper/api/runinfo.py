@@ -3,11 +3,12 @@ from typing import Dict, List, Optional, Set
 from pathlib import Path
 
 import asyncio
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..cache import cache
 from ..runinfo import RunContext, RunStatus
+from .auth import require_auth
 
 router = APIRouter()
 
@@ -489,7 +490,7 @@ async def list_parents(run_id: str):
 
 
 @router.post("/runinfo/{run_id}/cancel")
-async def cancel_run(run_id: str):
+async def cancel_run(run_id: str, _: bool = Depends(require_auth)):
     try:
         ctx = RunContext.get(run_id)
         if not ctx:
@@ -503,7 +504,7 @@ async def cancel_run(run_id: str):
 
 
 @router.post("/runinfo/cancel_all")
-async def cancel_all_runs():
+async def cancel_all_runs(_: bool = Depends(require_auth)):
     try:
         RunContext.cancel_all()
         return {"success": True}
@@ -512,7 +513,7 @@ async def cancel_all_runs():
 
 
 @router.post("/runinfo/cache/clear")
-async def clear_cache():
+async def clear_cache(_: bool = Depends(require_auth)):
     try:
         keys = cache.find_by_prefix("runinfo.")
         cache.delete_many(keys)
@@ -536,29 +537,34 @@ async def _trigger_checkin():
     await config_manager.reload_conf(_active_config_file(config_manager))
 
     manager = CheckinerManager()
-    ctx = RunContext.prepare(description="立即触发签到")
-    ctx.start(RunStatus.INITIALIZING)
-    accounts = [a for a in (config_manager.telegram.account or []) if a.enabled and a.checkiner]
-    if not accounts:
-        ctx.finish(RunStatus.NONEED, "没有启用签到的账号")
+    try:
+        ctx = RunContext.prepare(description="立即触发签到")
+        ctx.start(RunStatus.INITIALIZING)
+        accounts = [a for a in (config_manager.telegram.account or []) if a.enabled and a.checkiner]
+        if not accounts:
+            ctx.finish(RunStatus.NONEED, "没有启用签到的账号")
+            return ctx
+
+        tasks = []
+        for account in accounts:
+            account_ctx = RunContext.prepare(
+                description=f"{account.phone} 账号签到",
+                parent_ids=[ctx.id],
+            )
+            account_ctx.start(RunStatus.RUNNING)
+            task = manager._start_account_task(manager._ensure_state(account), account_ctx, instant=True)
+            if task:
+                tasks.append(task)
+
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        ctx.finish(RunStatus.SUCCESS, "签到任务已触发")
         return ctx
-
-    tasks = []
-    for account in accounts:
-        account_ctx = RunContext.prepare(
-            description=f"{account.phone} 账号签到",
-            parent_ids=[ctx.id],
-        )
-        account_ctx.start(RunStatus.RUNNING)
-        task = manager._start_account_task(manager._ensure_state(account), account_ctx, instant=True)
-        if task:
-            tasks.append(task)
-
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-    ctx.finish(RunStatus.SUCCESS, "签到任务已触发")
-    return ctx
+    finally:
+        # 此 manager 仅为本次触发而建: 不注销回调的话, 每次触发都会
+        # 多留一个 manager, 之后每次配置变化都会把它也唤醒做收敛。
+        manager.close()
 
 
 async def _trigger_emby_keepalive():
@@ -569,14 +575,17 @@ async def _trigger_emby_keepalive():
     await config_manager.reload_conf(_active_config_file(config_manager))
 
     manager = EmbyManager()
-    accounts = [a for a in (config_manager.emby.account or []) if a.enabled]
-    if not accounts:
-        ctx = RunContext.prepare(description="立即触发 Emby 保活")
-        ctx.start(RunStatus.INITIALIZING)
-        ctx.finish(RunStatus.NONEED, "没有启用的 Emby 账号")
-        return ctx
+    try:
+        accounts = [a for a in (config_manager.emby.account or []) if a.enabled]
+        if not accounts:
+            ctx = RunContext.prepare(description="立即触发 Emby 保活")
+            ctx.start(RunStatus.INITIALIZING)
+            ctx.finish(RunStatus.NONEED, "没有启用的 Emby 账号")
+            return ctx
 
-    return await manager._watch_main(accounts, instant=True, description="立即触发 Emby 保活")
+        return await manager._watch_main(accounts, instant=True, description="立即触发 Emby 保活")
+    finally:
+        manager.close()
 
 
 async def _trigger_subsonic_keepalive():
@@ -587,20 +596,29 @@ async def _trigger_subsonic_keepalive():
     await config_manager.reload_conf(_active_config_file(config_manager))
 
     manager = SubsonicManager()
-    accounts = [a for a in (config_manager.subsonic.account or []) if a.enabled]
-    if not accounts:
-        ctx = RunContext.prepare(description="立即触发 Subsonic 保活")
-        ctx.start(RunStatus.INITIALIZING)
-        ctx.finish(RunStatus.NONEED, "没有启用的 Subsonic 账号")
-        return ctx
+    try:
+        accounts = [a for a in (config_manager.subsonic.account or []) if a.enabled]
+        if not accounts:
+            ctx = RunContext.prepare(description="立即触发 Subsonic 保活")
+            ctx.start(RunStatus.INITIALIZING)
+            ctx.finish(RunStatus.NONEED, "没有启用的 Subsonic 账号")
+            return ctx
 
-    return await manager.run_all(instant=True)
+        return await manager.run_all(instant=True)
+    finally:
+        manager.close()
 
 
 @router.post("/runinfo/trigger")
 async def trigger_immediate(
     type: str = Query("all", description="触发类型: checkin, emby, subsonic, all"),
+    _: bool = Depends(require_auth),
 ):
+    # 之前整个 runinfo.py 都没有鉴权: 容器里任何能连到后端 127.0.0.1:8001
+    # 的进程都不用凭证就能触发一次全量签到/保活。面板 8000 端口的代理层
+    # 本身已要求登录, 这里补上与其它写接口 (手动签到等) 相同的鉴权;
+    # 未设 EK_WEBPASS 时 require_auth 直接放行, 行为不变。
+
     try:
         valid_types = {"checkin", "emby", "subsonic", "all"}
         if type not in valid_types:

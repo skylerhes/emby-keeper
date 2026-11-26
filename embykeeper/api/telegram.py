@@ -362,7 +362,17 @@ async def trigger_manual_checkin(
 
         ctx = RunContext.prepare(description=f"手动签到 - {phone}")
         ctx.start(RunStatus.INITIALIZING)
-        asyncio.create_task(manager.run_selected_sites(ctx, account, valid_sites))
+
+        async def _run_and_close():
+            try:
+                await manager.run_selected_sites(ctx, account, valid_sites)
+            finally:
+                # 此 manager 仅为本次手动签到而建: 跑完即注销回调, 否则
+                # 每次手动签到都会多留一个 manager, 之后每次配置变化
+                # 都会把它也唤醒做收敛。
+                manager.close()
+
+        asyncio.create_task(_run_and_close())
         return {"success": True, "run_id": ctx.id, "sites": valid_sites}
     except HTTPException:
         raise
