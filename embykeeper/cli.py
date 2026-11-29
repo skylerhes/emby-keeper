@@ -495,6 +495,23 @@ async def main(
         from .api import create_app
 
         app = create_app()
+        # 面板模式也要跑定时签到: --api 只起 API 服务器就直接 return,
+        # 后面的 CheckinerManager / schedule_all() 永远走不到, 定时签到
+        # 在面板模式下根本不会跑 (面板镜像自称“单容器提供界面 + API +
+        # 计划任务”)。这里在后台拉起签到调度, 与 API 服务器并行跑;
+        # 管理器自己监听配置变更, 会按新配置收敛调度器。
+        _api_checkin_task = None
+        _api_checkin_man = None
+        try:
+            if config.checkiner and config.checkiner.enabled:
+                from .telegram.checkin_main import CheckinerManager
+
+                _api_checkin_man = CheckinerManager()
+                _api_checkin_task = asyncio.create_task(
+                    _api_checkin_man.schedule_all(), name="站点签到"
+                )
+        except Exception as e:
+            logger.warning(f"启动面板定时签到失败: {e}")
         config_obj = uvicorn.Config(
             app,
             host=api_host,
@@ -503,7 +520,17 @@ async def main(
             log_config=None,
         )
         server = uvicorn.Server(config_obj)
-        await server.serve()
+        try:
+            await server.serve()
+        finally:
+            if _api_checkin_task is not None:
+                _api_checkin_task.cancel()
+                try:
+                    await _api_checkin_task
+                except asyncio.CancelledError:
+                    pass
+            if _api_checkin_man is not None:
+                _api_checkin_man.stop_all()
         return
 
     if verbosity >= 2:
