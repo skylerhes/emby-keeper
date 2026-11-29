@@ -109,7 +109,12 @@ class TestNextCheckinTime(unittest.TestCase):
         self.assertIsNone(result["next_checkin_time"])
 
     def test_bulk_fetch_returns_all_phones(self):
-        """一次取回全部账号的下次时间 (MongoDB 形状: 键是完整 key, 值是 dict)。"""
+        """按手机号逐个 cache.get 取回全部账号的下次时间。
+
+        不用 find_by_prefix_values 做前缀扫描: MongoDB 从这台 VPS
+        访问很慢, 前缀扫描经常撞上 3 秒硬超时返回空, 页面就一直
+        显示“未安排”。逐个按 _id 查单个文档走索引, 快得多。
+        """
         fake_cache = _FakeCache()
         fake_cache.set(
             "scheduler.checkiner.+8613800000010",
@@ -120,18 +125,22 @@ class TestNextCheckinTime(unittest.TestCase):
             {"config_hash": "b", "next_time": _future_iso(8), "description": "y"},
         )
         with patch.object(telegram_api, "cache", fake_cache):
-            result = telegram_api._get_next_checkin_times()
+            result = telegram_api._get_next_checkin_times(
+                ["+8613800000010", "+8613800000011", "+8613800000012"]
+            )
         self.assertEqual(set(result.keys()), {"+8613800000010", "+8613800000011"})
         self.assertEqual(result["+8613800000010"], fake_cache.get("scheduler.checkiner.+8613800000010")["next_time"])
 
-    def test_bulk_fetch_file_cache_flattened_shape(self):
-        """文件缓存会把 dict 值展平成叶子键, 下次时间在 .next_time 叶子上。"""
+    def test_bulk_fetch_empty_phones_returns_empty(self):
+        """没有手机号时返回空, 不调缓存。"""
         fake_cache = _FakeCache()
-        fake_cache.set("scheduler.checkiner.+8613800000020.next_time", _future_iso(4))
-        fake_cache.set("scheduler.checkiner.+8613800000020.config_hash", "z")
+        fake_cache.set(
+            "scheduler.checkiner.+8613800000020",
+            {"config_hash": "z", "next_time": _future_iso(4), "description": "x"},
+        )
         with patch.object(telegram_api, "cache", fake_cache):
-            result = telegram_api._get_next_checkin_times()
-        self.assertEqual(set(result.keys()), {"+8613800000020"})
+            self.assertEqual(telegram_api._get_next_checkin_times([]), {})
+            self.assertEqual(telegram_api._get_next_checkin_times(None), {})
 
 
 @unittest.skipUnless(_BACKEND_AVAILABLE, "backend deps missing")

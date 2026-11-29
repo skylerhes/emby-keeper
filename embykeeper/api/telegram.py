@@ -171,29 +171,26 @@ def _parse_scheduler_next_time(value: Any) -> Optional[str]:
     return str(next_time) if parsed > datetime.now() else None
 
 
-def _get_next_checkin_times() -> Dict[str, str]:
-    """一次取回全部账号的下次签到时间 {phone: next_time ISO 字符串}。
+def _get_next_checkin_times(phones: Optional[List[str]] = None) -> Dict[str, str]:
+    """取回各账号的下次签到时间 {phone: next_time ISO 字符串}。
 
-    读调度器缓存键 scheduler.checkiner.{phone}; 缓存不可用时返回 {}。
+    读调度器缓存键 scheduler.checkiner.{phone}。按手机号逐个 cache.get
+    (按 _id 查单个文档, 走索引, 快); 不要用 find_by_prefix_values
+    做前缀扫描——MongoDB 从这台 VPS 访问很慢 (ping 1.56s), 前缀扫描
+    经常撞上 3 秒硬超时返回空, 页面就一直显示“未安排”。缓存不可用
+    时返回 {}。
     """
-    try:
-        records = cache.find_by_prefix_values("scheduler.checkiner.")
-    except Exception:
-        return {}
     result: Dict[str, str] = {}
-    for key, value in (records or {}).items():
-        if key.endswith(".next_time"):
-            # 文件缓存会把 dict 值展平成叶子键:
-            # scheduler.checkiner.{phone}.next_time -> ISO 字符串。
-            phone = key[len("scheduler.checkiner."):-len(".next_time")]
-            next_time = _parse_scheduler_next_time({"next_time": value})
-        elif isinstance(value, dict):
-            # MongoDB: 键是 scheduler.checkiner.{phone}, 值是整个 dict。
-            phone = key[len("scheduler.checkiner."):] if key.startswith("scheduler.checkiner.") else ""
-            next_time = _parse_scheduler_next_time(value)
-        else:
+    if not phones:
+        return result
+    for phone in phones:
+        if not phone:
             continue
-        if phone and next_time:
+        try:
+            next_time = _parse_scheduler_next_time(cache.get(f"scheduler.checkiner.{phone}"))
+        except Exception:
+            next_time = None
+        if next_time:
             result[phone] = next_time
     return result
 
@@ -280,7 +277,7 @@ async def list_telegram_accounts(_: bool = Depends(require_auth)):
         # 延迟会按账号数叠加 (之前每个账号都要等一次 MongoDB 超时)。
         contexts = RunContext.list_all()
         # 下次签到时间也只读一次: 调度器缓存键 scheduler.checkiner.{phone}。
-        next_checkin_times = _get_next_checkin_times()
+        next_checkin_times = _get_next_checkin_times([a.phone for a in accounts])
         for a in accounts:
             status = _serialize_account(a, contexts, next_checkin_times)
             items.append(status)
