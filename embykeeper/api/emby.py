@@ -1,9 +1,11 @@
 import asyncio
+import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 from uuid import uuid4
 
+from dateutil import parser
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
 from pydantic import BaseModel, Field, ValidationError
@@ -138,6 +140,86 @@ def _read_account_history(
 
 def _account_spec(account: EmbyAccount) -> str:
     return f"{account.username}@{account.name or account.url.host}"
+
+
+def _parse_scheduler_next_time(value: Any) -> Optional[str]:
+    """从调度器缓存值里取出未来的下次保活时间 (ISO 字符串), 否则 None。
+
+    与 api/telegram.py 的同名函数一致: 缓存值是
+    {"config_hash": ..., "next_time": <ISO>, "description": ...},
+    也可能是 JSON 字符串 (不同缓存后端)。只返回未来的时间, 过期时间
+    不等同于下次保活。缓存里存的是 naive 本地时间, 用 naive now 比较;
+    带时区的时间先去掉时区再比较。
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except Exception:
+            return None
+    next_time = value.get("next_time") if isinstance(value, dict) else None
+    if not next_time:
+        return None
+    try:
+        parsed = parser.parse(str(next_time))
+    except Exception:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.replace(tzinfo=None)
+    return str(next_time) if parsed > datetime.now() else None
+
+
+def _next_keepalive_cache_key(account: EmbyAccount) -> str:
+    """账号的保活调度器缓存键。
+
+    有独立时间表 (自己设了 time_range/interval_days) 的账号走自己的键
+    scheduler.emby.watch.{spec}; 没有独立时间表的启用账号共用统一键
+    scheduler.emby.watch.global (与 EmbyManager._build_scheduler_map
+    的分流一致)。
+    """
+    if account.time_range or account.interval_days:
+        return f"scheduler.emby.watch.{_account_spec(account)}"
+    return "scheduler.emby.watch.global"
+
+
+def _get_next_keepalive_times(accounts: Optional[List[EmbyAccount]] = None) -> Dict[str, str]:
+    """取回各账号的下次保活时间 {account_id: next_time ISO 字符串}。
+
+    按账号逐个 cache.get (按 _id 查单个文档, 走索引, 快); 不要用
+    find_by_prefix_values 做前缀扫描——MongoDB 从这台 VPS 访问很慢
+    (ping 1.56s), 前缀扫描经常撞上 3 秒硬超时返回空, 页面就一直显示
+    “未安排”。禁用账号没有排程, 不返回。缓存不可用时返回 {}。
+    """
+    result: Dict[str, str] = {}
+    if not accounts:
+        return result
+    for account in accounts:
+        if not account.enabled:
+            continue
+        try:
+            next_time = _parse_scheduler_next_time(cache.get(_next_keepalive_cache_key(account)))
+        except Exception:
+            next_time = None
+        if next_time:
+            result[_account_key(account)] = next_time
+    return result
+
+
+def _get_next_keepalive_time(
+    account: EmbyAccount, next_keepalive_times: Optional[Dict[str, str]] = None
+) -> Optional[str]:
+    """账号的下次保活时间 (ISO 字符串), 没有排程或已过期返回 None。
+
+    列表接口会一次取回全部账号的时间传进来; 单账号接口没有批量取回时,
+    直接读该账号的调度器缓存键。缓存不可用时返回 None, 不让账号接口报错。
+    """
+    if next_keepalive_times is not None:
+        return next_keepalive_times.get(_account_key(account))
+    if not account.enabled:
+        return None
+    try:
+        return _parse_scheduler_next_time(cache.get(_next_keepalive_cache_key(account)))
+    except Exception:
+        return None
 
 
 def _account_run_descriptions(account: EmbyAccount) -> Set[str]:
@@ -340,6 +422,7 @@ def _serialize_account(
     contexts: Optional[List[RunContext]] = None,
     cache_maps: Optional[Dict[str, Dict[str, Any]]] = None,
     child_counts: Optional[Dict[str, int]] = None,
+    next_keepalive_times: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     if contexts is None:
         contexts = RunContext.list_all()
@@ -372,6 +455,7 @@ def _serialize_account(
         "hostname": _hostname_from_url(str(account.url)),
         "device_cache": _read_cached_device(account, maps.get("devices")),
         "run_history": _account_run_history(account, contexts=contexts, child_counts=child_counts),
+        "next_keepalive": _get_next_keepalive_time(account, next_keepalive_times),
     }
 
 
@@ -446,8 +530,17 @@ async def list_emby_accounts(_: bool = Depends(require_auth)):
         contexts = RunContext.list_all()
         cache_maps = _load_account_cache_maps()
         _, _, child_counts = _index_contexts(contexts)
+        # 下次保活时间一次取回传给各账号: 每个账号各读一次的话, 缓存出
+        # 问题时延迟会按账号数叠加 (与签到时间的批量取回同一道理)。
+        next_keepalive_times = _get_next_keepalive_times(accounts)
         for a in accounts:
-            status = _serialize_account(a, contexts, cache_maps=cache_maps, child_counts=child_counts)
+            status = _serialize_account(
+                a,
+                contexts,
+                cache_maps=cache_maps,
+                child_counts=child_counts,
+                next_keepalive_times=next_keepalive_times,
+            )
             items.append(status)
             if status["enabled"]:
                 summary["enabled"] += 1

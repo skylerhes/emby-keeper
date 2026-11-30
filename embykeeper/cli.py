@@ -512,6 +512,35 @@ async def main(
                 )
         except Exception as e:
             logger.warning(f"启动面板定时签到失败: {e}")
+        # 面板模式也要跑 Emby 保活: 与签到调度器一样, EmbyManager 只在
+        # 非 API 路径才创建, 面板模式下计划保活从不运行, 账号页的下次保活
+        # 就永远是“未安排”。这里同样在后台拉起, 与 API 服务器并行跑;
+        # 管理器自己监听配置变更, 会按新配置收敛调度器。
+        _api_emby_task = None
+        _api_emby_man = None
+        try:
+            if config.emby and config.emby.enabled:
+                from .emby.main import EmbyManager
+
+                _api_emby_man = EmbyManager()
+                _api_emby_task = asyncio.create_task(
+                    _api_emby_man.schedule_all(), name="Emby 保活"
+                )
+        except Exception as e:
+            logger.warning(f"启动面板 Emby 保活失败: {e}")
+        # Subsonic 保活同款: SubsonicManager 也只在非 API 路径才创建。
+        _api_subsonic_task = None
+        _api_subsonic_man = None
+        try:
+            if config.subsonic and config.subsonic.enabled:
+                from .subsonic.main import SubsonicManager
+
+                _api_subsonic_man = SubsonicManager()
+                _api_subsonic_task = asyncio.create_task(
+                    _api_subsonic_man.schedule_all(), name="Subsonic 保活"
+                )
+        except Exception as e:
+            logger.warning(f"启动面板 Subsonic 保活失败: {e}")
         config_obj = uvicorn.Config(
             app,
             host=api_host,
@@ -531,6 +560,22 @@ async def main(
                     pass
             if _api_checkin_man is not None:
                 _api_checkin_man.stop_all()
+            if _api_emby_task is not None:
+                _api_emby_task.cancel()
+                try:
+                    await _api_emby_task
+                except asyncio.CancelledError:
+                    pass
+            if _api_emby_man is not None:
+                _api_emby_man.stop_all()
+            if _api_subsonic_task is not None:
+                _api_subsonic_task.cancel()
+                try:
+                    await _api_subsonic_task
+                except asyncio.CancelledError:
+                    pass
+            if _api_subsonic_man is not None:
+                _api_subsonic_man.stop_all()
         return
 
     if verbosity >= 2:

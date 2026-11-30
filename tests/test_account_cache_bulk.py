@@ -124,7 +124,14 @@ class TestEmbyListBulkCache(unittest.TestCase):
         ]
 
     def test_list_many_accounts_constant_mongo_queries(self):
-        """3 个 Emby 账号时列表接口只发 4 次 find，find_one 为 0 次。"""
+        """3 个 Emby 账号时列表接口只发 4 次 find。
+
+        另有每启用账号 1 次 find_one：下次保活时间按账号逐个 cache.get
+        读调度器缓存键（按 _id 查单个文档，走索引，快）；不用
+        find_by_prefix_values 做前缀扫描——MongoDB 从这台 VPS 访问很慢，
+        前缀扫描经常撞上 3 秒硬超时返回空（Telegram 的下次签到时间就是
+        因此改成逐个 cache.get 的）。find 次数仍是常数级。
+        """
         import embykeeper.api.emby as emby_api
 
         collection = _collection_with_store(self._store())
@@ -141,9 +148,9 @@ class TestEmbyListBulkCache(unittest.TestCase):
             with client:
                 resp = client.get("/api/emby/accounts")
         self.assertEqual(resp.status_code, 200)
-        # 1 次 runinfo + 3 次三类键批量取回；不再逐账号逐条 find_one。
+        # 1 次 runinfo + 3 次三类键批量取回；下次保活每账号 1 次 find_one。
         self.assertEqual(collection.find.call_count, 4)
-        self.assertEqual(collection.find_one.call_count, 0)
+        self.assertEqual(collection.find_one.call_count, 3)
         accounts = resp.json()["accounts"]
         self.assertEqual(len(accounts), 3)
         by_id = {a["id"]: a for a in accounts}
@@ -253,11 +260,16 @@ class TestEmbyListBulkCache(unittest.TestCase):
         self.assertEqual(item["run_history"][0]["child_count"], 1)
         # 回退时每个字段各调一次 get（站点标题在函数内只取一次），
         # 且没有批量取回；find_one 不存在于 stub，不用断言。
+        # 下次保活再调一次 get（单账号回退路径直接读调度器缓存键）。
         self.assertEqual(stub.find_by_prefix_values.call_count, 0)
-        self.assertEqual(stub.get.call_count, 3)
+        self.assertEqual(stub.get.call_count, 4)
 
     def test_list_returns_200_when_bulk_fetch_fails(self):
-        """批量取回抛错时列表仍返回 200，空值回退，不再调 find_one。"""
+        """批量取回抛错时列表仍返回 200，空值回退。
+
+        下次保活仍按账号逐个 cache.get（find_one），读不到只返回空，
+        不影响 200。
+        """
         import embykeeper.api.emby as emby_api
 
         collection = MagicMock()
@@ -275,7 +287,7 @@ class TestEmbyListBulkCache(unittest.TestCase):
             with client:
                 resp = client.get("/api/emby/accounts")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(collection.find_one.call_count, 0)
+        self.assertEqual(collection.find_one.call_count, 3)
         accounts = resp.json()["accounts"]
         self.assertEqual(len(accounts), 3)
         for item in accounts:
@@ -310,7 +322,13 @@ class TestSubsonicListBulkCache(unittest.TestCase):
         ]
 
     def test_list_many_accounts_constant_mongo_queries(self):
-        """3 个 Subsonic 账号时列表接口只发 2 次 find，find_one 为 0 次。"""
+        """3 个 Subsonic 账号时列表接口只发 2 次 find。
+
+        另有每启用账号 1 次 find_one：下次保活时间按账号逐个 cache.get
+        读调度器缓存键（按 _id 查单个文档，走索引，快）；不用
+        find_by_prefix_values 做前缀扫描——MongoDB 从这台 VPS 访问很慢，
+        前缀扫描经常撞上 3 秒硬超时返回空。find 次数仍是常数级。
+        """
         import embykeeper.api.subsonic as subsonic_api
 
         collection = _collection_with_store(self._store())
@@ -329,9 +347,9 @@ class TestSubsonicListBulkCache(unittest.TestCase):
             with client:
                 resp = client.get("/api/subsonic/accounts")
         self.assertEqual(resp.status_code, 200)
-        # 1 次 runinfo + 1 次观看历史批量取回。
+        # 1 次 runinfo + 1 次观看历史批量取回；下次保活每账号 1 次 find_one。
         self.assertEqual(collection.find.call_count, 2)
-        self.assertEqual(collection.find_one.call_count, 0)
+        self.assertEqual(collection.find_one.call_count, 3)
         accounts = resp.json()["accounts"]
         self.assertEqual(len(accounts), 3)
         by_id = {a["id"]: a for a in accounts}
@@ -396,10 +414,15 @@ class TestSubsonicListBulkCache(unittest.TestCase):
         self.assertEqual([r["id"] for r in item["run_history"]], ["Q1"])
         self.assertEqual(item["run_history"][0]["child_count"], 1)
         self.assertEqual(stub.find_by_prefix_values.call_count, 0)
-        self.assertEqual(stub.get.call_count, 1)
+        # 观看历史 1 次 get，下次保活再调一次 get（单账号回退路径直接读调度器缓存键）。
+        self.assertEqual(stub.get.call_count, 2)
 
     def test_list_returns_200_when_store_empty(self):
-        """缓存为空时列表仍返回 200，空值回退，不再调 find_one。"""
+        """缓存为空时列表仍返回 200，空值回退。
+
+        下次保活仍按账号逐个 cache.get（find_one），读不到只返回空，
+        不影响 200。
+        """
         import embykeeper.api.subsonic as subsonic_api
 
         collection = _collection_with_store({})
@@ -419,7 +442,7 @@ class TestSubsonicListBulkCache(unittest.TestCase):
                 resp = client.get("/api/subsonic/accounts")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(collection.find.call_count, 2)
-        self.assertEqual(collection.find_one.call_count, 0)
+        self.assertEqual(collection.find_one.call_count, 3)
         accounts = resp.json()["accounts"]
         self.assertEqual(len(accounts), 3)
         for item in accounts:

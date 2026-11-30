@@ -45,6 +45,7 @@ type SubsonicAccountItem = {
   time: number | number[]
   interval_days?: string | null
   time_range?: string | null
+  next_keepalive?: string | null
   run_history?: SubsonicRunItem[]
 }
 
@@ -158,6 +159,10 @@ const accountDetailItems = computed(() => {
     { label: '播放时长', value: Array.isArray(currentAccount.value.time) ? `${currentAccount.value.time[0]} - ${currentAccount.value.time[1]} 秒` : '-' },
     { label: '单独间隔', value: formatScheduleInterval(currentAccount.value.interval_days) },
     { label: '单独时段', value: formatScheduleTimeRange(currentAccount.value.time_range) },
+    {
+      label: '下次保活',
+      value: currentAccount.value.next_keepalive ? formatDateTime(currentAccount.value.next_keepalive) : '未安排',
+    },
   ]
 })
 
@@ -825,6 +830,10 @@ watch([drawerOpen, detailOpen, detailTab, testRunId, formTestActive], () => {
               <UiBadge :variant="account.use_proxy ? 'info' : 'default'">代理</UiBadge>
               <UiBadge :variant="account.interval_days ? 'warning' : 'default'">单独间隔</UiBadge>
               <UiBadge :variant="account.time_range ? 'success' : 'default'">单独时段</UiBadge>
+            </div>
+
+            <div class="mt-3 text-xs text-slate-500">
+              下次保活：{{ account.next_keepalive ? formatDateTime(account.next_keepalive) : '未安排' }}
             </div>
 
             <div class="mt-5 flex flex-wrap gap-2">

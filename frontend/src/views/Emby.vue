@@ -63,6 +63,7 @@ type EmbyAccountItem = {
   time: number | number[]
   interval_days?: string | null
   time_range?: string | null
+  next_keepalive?: string | null
   watch_history?: Array<{ status: 'success' | 'failed', time: string }>
   device_cache?: EmbyDeviceCache | null
   run_history?: EmbyRunItem[]
@@ -206,6 +207,10 @@ const accountDetailItems = computed(() => {
     { label: '播放时长', value: Array.isArray(currentAccount.value.time) ? `${currentAccount.value.time[0]} - ${currentAccount.value.time[1]} 秒` : '-' },
     { label: '单独间隔', value: formatScheduleInterval(currentAccount.value.interval_days) },
     { label: '单独时段', value: formatScheduleTimeRange(currentAccount.value.time_range) },
+    {
+      label: '下次保活',
+      value: currentAccount.value.next_keepalive ? formatDateTime(currentAccount.value.next_keepalive) : '未安排',
+    },
     { label: '指定播放 ID', value: currentAccount.value.play_id || '-' },
   ]
 })
@@ -1114,6 +1119,10 @@ watch([detailOpen, detailTab, testRunId, formTestActive], () => {
               >
                 {{ chip }}
               </span>
+            </div>
+
+            <div class="mt-3 text-xs text-slate-500">
+              下次保活：{{ account.next_keepalive ? formatDateTime(account.next_keepalive) : '未安排' }}
             </div>
           </div>
 
