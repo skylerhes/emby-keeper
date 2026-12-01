@@ -109,9 +109,12 @@ def main() -> int:
         connectTimeoutMS=5000,
         socketTimeoutMS=30000,
     )
-    # 与 embykeeper.cache.Cache 的 MongoDB 路径一致: embykeeper 库的 cache 集合。
-    # 只删这个集合里 runinfo. 前缀的键, 绝不碰配置 (配置在另一个集合)。
-    collection = client["embykeeper"]["cache"]
+    # 与 embykeeper.cache.Cache 的 MongoDB 路径一致: 配置库的 cache 集合。
+    # 库名默认 embykeeper，可由 EK_MONGODB_DATABASE 指定（如 ct8 的
+    # mo53221_embykeep）。只删这个集合里 runinfo. 前缀的键, 绝不碰配置
+    # (配置在同一个集合的 config 文档里，prune_old_runs 不碰它)。
+    db_name = os.environ.get("EK_MONGODB_DATABASE", "embykeeper").strip() or "embykeeper"
+    collection = client[db_name]["cache"]
     deleted, kept = prune_old_runs(collection, RETENTION_DAYS)
     print(f"删掉 {deleted} 个键, 还剩 {kept} 条 runinfo 记录。")
     return 0

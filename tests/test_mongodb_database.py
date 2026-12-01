@@ -10,6 +10,12 @@ cache.py 也改用同一常量，不再硬编码 .embykeeper。
 注意：库名在模块导入时求值，所以环境变量的用例走子进程验证，
 不用 importlib.reload——reload 会重建 ConfigSourceError 等类，
 导致已导入它的模块 except 不到新类，拖垮 test_storage。
+
+补充 2026-12-01：第一版修复只改了 config_source.py 和 cache.py，
+漏了 embykeeperapi/state_store.py（面板设置/KV 的 panel 集合）和
+embykeeper/prune_runinfo_cache.py（清理脚本），两者仍硬编码
+embykeeper，切到 ct8 新库时面板设置/KV 仍会报 not authorized。
+本文件同时覆盖这两处。
 """
 
 import os
@@ -19,11 +25,20 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import embykeeper.cache as cache_module
+import embykeeper.prune_runinfo_cache as prune_module
+from embykeeperapi import state_store as state_store_module
 
 _CODE = (
     "import os, sys; "
     "sys.path.insert(0, os.getcwd()); "
     "from embykeeper.config_source import MONGODB_DATABASE; "
+    "print(MONGODB_DATABASE)"
+)
+
+_STATE_STORE_CODE = (
+    "import os, sys; "
+    "sys.path.insert(0, os.getcwd()); "
+    "from embykeeperapi.state_store import MONGODB_DATABASE; "
     "print(MONGODB_DATABASE)"
 )
 
@@ -35,6 +50,23 @@ def _db_in_subprocess(env_value):
         env["EK_MONGODB_DATABASE"] = env_value
     proc = subprocess.run(
         [sys.executable, "-c", _CODE],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+def _state_store_db_in_subprocess(env_value):
+    """embykeeperapi.state_store 的库名同样在导入时求值，走子进程验证。"""
+    env = dict(os.environ)
+    env.pop("EK_MONGODB_DATABASE", None)
+    if env_value is not None:
+        env["EK_MONGODB_DATABASE"] = env_value
+    proc = subprocess.run(
+        [sys.executable, "-c", _STATE_STORE_CODE],
         capture_output=True,
         text=True,
         env=env,
@@ -84,6 +116,51 @@ class TestMongoDatabaseName(unittest.TestCase):
         ):
             cache_module.Cache()
         fake_client.__getitem__.assert_called_with("embykeeper")
+
+    def test_state_store_default_database_is_embykeeper(self):
+        """面板设置/KV 默认仍用 embykeeper 库。"""
+        self.assertEqual(_state_store_db_in_subprocess(None), "embykeeper")
+
+    def test_state_store_env_var_overrides_database(self):
+        """EK_MONGODB_DATABASE 指定面板设置/KV 的实际库名。"""
+        self.assertEqual(
+            _state_store_db_in_subprocess("mo53221_embykeep"), "mo53221_embykeep"
+        )
+
+    def test_state_store_blank_env_var_falls_back_to_default(self):
+        """面板设置/KV 的环境变量为空白时回落到 embykeeper。"""
+        self.assertEqual(_state_store_db_in_subprocess("   "), "embykeeper")
+
+    def test_state_store_uses_configured_database(self):
+        """JsonDocumentStore 用配置的库名选 panel 集合。"""
+        fake_client = MagicMock()
+        fake_db = fake_client["mo53221_embykeep"]
+        with (
+            patch.object(state_store_module, "MONGODB_DATABASE", "mo53221_embykeep"),
+            patch("pymongo.MongoClient", return_value=fake_client),
+        ):
+            store = state_store_module.JsonDocumentStore(
+                "/tmp/does-not-matter.json",
+                "settings",
+                url="mongodb://u:p@h:27017/mo53221_embykeep?authSource=mo53221_embykeep",
+            )
+        fake_client.__getitem__.assert_called_with("mo53221_embykeep")
+        self.assertIs(store._collection, fake_db["panel"])
+
+    def test_prune_uses_configured_database(self):
+        """prune 脚本清理配置库的 cache 集合，不再硬编码 embykeeper。"""
+        fake_client = MagicMock()
+        env = {
+            "EK_MONGODB": "mongodb://u:p@h:27017/mo53221_embykeep?authSource=mo53221_embykeep",
+            "EK_MONGODB_DATABASE": "mo53221_embykeep",
+        }
+        with (
+            patch.dict(os.environ, env),
+            patch("pymongo.MongoClient", return_value=fake_client),
+            patch.object(prune_module, "prune_old_runs", return_value=(0, 0)),
+        ):
+            self.assertEqual(prune_module.main(), 0)
+        fake_client.__getitem__.assert_called_with("mo53221_embykeep")
 
 
 if __name__ == "__main__":

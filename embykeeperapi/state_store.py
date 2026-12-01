@@ -16,7 +16,12 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 MONGODB_ENV = "EK_MONGODB"
-MONGODB_DATABASE = "embykeeper"
+# 面板设置/KV 所在的 MongoDB 库名。默认 "embykeeper"；托管 MongoDB
+# 建库时自动加账号前缀（如 ct8 的 mo53221_embykeep），此时用
+# EK_MONGODB_DATABASE 指定实际库名。与 embykeeper.config_source
+# 的同名常量保持一致，但这里不跨包 import（embykeeperapi 独立），
+# 所以按同一规则单独求值。
+MONGODB_DATABASE = os.environ.get("EK_MONGODB_DATABASE", "embykeeper").strip() or "embykeeper"
 PANEL_COLLECTION = "panel"
 
 
