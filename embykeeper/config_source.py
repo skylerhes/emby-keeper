@@ -8,13 +8,17 @@ legacy console.
 
 import base64
 import binascii
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 import tomli as tomllib
 import tomlkit
 
-MONGODB_DATABASE = "embykeeper"
+# 配置与缓存所在的 MongoDB 库名。默认 "embykeeper"；托管 MongoDB
+# （如 ct8.pl/DevilWEB）建库时会自动加账号前缀，库名不是 embykeeper，
+# 此时用 EK_MONGODB_DATABASE 指定实际库名（如 mo53221_embykeep）。
+MONGODB_DATABASE = os.environ.get("EK_MONGODB_DATABASE", "embykeeper").strip() or "embykeeper"
 CONFIG_COLLECTION = "cache"
 CONFIG_DOC_ID = "config"
 

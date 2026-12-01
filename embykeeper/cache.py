@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 
 from loguru import logger
 
+from .config_source import MONGODB_DATABASE
 from .utils import CachedFuncProxy
 from .config import config
 
@@ -62,7 +63,7 @@ class Cache:
                     connectTimeoutMS=3000,
                     socketTimeoutMS=5000,
                 )
-                self._db = self._mongo_client.embykeeper
+                self._db = self._mongo_client[MONGODB_DATABASE]
                 self._collection = self._db.cache
             except ImportError:
                 logger.warning("没有安装 pymongo 包, 将使用 JSON 存储缓存.")
