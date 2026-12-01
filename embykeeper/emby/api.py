@@ -487,16 +487,22 @@ class Emby:
             }
         }
 
-        resp = await self._request(
-            method="GET",
-            path=f"/Videos/{iid}/AdditionalParts",
-            params=dict(
-                Fields="PrimaryImageAspectRatio,UserData,CanDelete",
-                IncludeItemTypes="Playlist,BoxSet",
-                Recursive=True,
-                SortBy="SortName",
-            ),
-        )
+        # AdditionalParts 的返回值从未被使用, 有些视频（如无附加部分的）
+        # 服务端直接返回 404。让它失败也不致命, 忽略后继续走 PlaybackInfo，
+        # 否则一个视频的 404 会耗尽重试次数导致整批保活失败。
+        try:
+            await self._request(
+                method="GET",
+                path=f"/Videos/{iid}/AdditionalParts",
+                params=dict(
+                    Fields="PrimaryImageAspectRatio,UserData,CanDelete",
+                    IncludeItemTypes="Playlist,BoxSet",
+                    Recursive=True,
+                    SortBy="SortName",
+                ),
+            )
+        except EmbyError:
+            pass
 
         resp = await self._request(
             method="POST",
